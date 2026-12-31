@@ -1,0 +1,228 @@
+name: Build amneziawg-go Core
+
+on:
+  schedule:
+    - cron: '0 17 */3 * *'  # 每3日凌晨1点执行，检查官方是否有新版本
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "忽略版本检测，强制编译并发布"
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README*'
+      - 'LICENSE'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: amneziawg-go-build-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: amnezia-vpn/amneziawg-go
+
+jobs:
+  check-version:
+    name: 检测版本更新
+    runs-on: ubuntu-24.04
+    outputs:
+      need_build: ${{ steps.compare.outputs.need_build }}
+      latest_version: ${{ steps.latest.outputs.version }}
+      current_version: ${{ steps.current.outputs.version }}
+    steps:
+      - name: 拉取仓库代码（含全部标签）
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 读取本仓库最新标签版本
+        id: current
+        run: |
+          CURRENT=$(git tag --list 'v*' --sort=-v:refname | head -n1 | sed 's/^v//')
+          if [ -z "$CURRENT" ]; then
+            CURRENT="0.0.0"
+          fi
+          echo "当前仓库最新标签版本: $CURRENT"
+          echo "version=$CURRENT" >> "$GITHUB_OUTPUT"
+
+      - name: 查询官方最新标签版本
+        id: latest
+        run: |
+          # amneziawg-go 上游不发布 GitHub Release，只维护 git tag。
+          LATEST_TAG=$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPO}.git" \
+            | awk '{print $2}' | sed 's#refs/tags/##' \
+            | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)*$' \
+            | sort -V | tail -n1)
+          if [ -z "$LATEST_TAG" ]; then
+            echo "无法获取官方最新标签版本" >&2
+            exit 1
+          fi
+          LATEST=${LATEST_TAG#v}
+          echo "官方最新标签: $LATEST_TAG"
+          echo "version=$LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: 比较版本决定是否需要编译
+        id: compare
+        run: |
+          if [ "${{ steps.current.outputs.version }}" != "${{ steps.latest.outputs.version }}" ] || [ "${{ inputs.force_build }}" = "true" ]; then
+            echo "检测到更新，或手动强制编译，需要触发编译发布"
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "版本一致，无需编译"
+            echo "need_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: 编译 ${{ matrix.arch_name }}
+    needs: check-version
+    if: needs.check-version.outputs.need_build == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ---- Go 静态交叉编译（CGO_ENABLED=0）----
+          - { arch_name: x86_64, goarch: amd64, goarm: '', gomips: '' }
+          - { arch_name: aarch64, goarch: arm64, goarm: '', gomips: '' }
+          - { arch_name: armv7l, goarch: arm, goarm: '7', gomips: '' }
+          - { arch_name: mips64-softfloat, goarch: mips64, goarm: '', gomips: softfloat }
+          - { arch_name: mips64el-softfloat, goarch: mips64le, goarm: '', gomips: softfloat }
+          - { arch_name: riscv64, goarch: riscv64, goarm: '', gomips: '' }
+          - { arch_name: loongarch64, goarch: loong64, goarm: '', gomips: '' }
+    steps:
+      - name: 拉取本仓库代码
+        uses: actions/checkout@v5
+
+      - name: 拉取 amneziawg-go 官方源码
+        env:
+          VERSION: ${{ needs.check-version.outputs.latest_version }}
+        run: |
+          git clone --depth 1 --branch "v${VERSION}" \
+            "https://github.com/${UPSTREAM_REPO}.git" amneziawg-go-src
+
+      - name: 安装 Go 编译器
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: amneziawg-go-src/go.mod
+          cache-dependency-path: amneziawg-go-src/go.sum
+
+      - name: 交叉编译 amneziawg-go
+        working-directory: amneziawg-go-src
+        env:
+          VERSION: ${{ needs.check-version.outputs.latest_version }}
+          GOARCH_TARGET: ${{ matrix.goarch }}
+          GOARM_TARGET: ${{ matrix.goarm }}
+          GOMIPS_TARGET: ${{ matrix.gomips }}
+        run: |
+          set -e
+          printf 'package main\n\nconst Version = "v%s"\n' "$VERSION" > version.go
+          export CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH_TARGET"
+          [ -n "$GOARM_TARGET" ] && export GOARM="$GOARM_TARGET"
+          [ -n "$GOMIPS_TARGET" ] && export GOMIPS="$GOMIPS_TARGET"
+          go build -trimpath -ldflags='-s -w' -o ../amneziawg-go .
+          file ../amneziawg-go
+          if readelf -l ../amneziawg-go | grep -q 'INTERP'; then
+            echo "产物不是静态链接的二进制文件" >&2
+            exit 1
+          fi
+          if ! strings ../amneziawg-go | grep -F "v${VERSION}" >/dev/null; then
+            echo "产物中未找到版本号 v${VERSION}" >&2
+            exit 1
+          fi
+          if [ "${{ matrix.arch_name }}" = "x86_64" ]; then
+            ../amneziawg-go --version
+          fi
+
+      - name: 打包产物
+        env:
+          VERSION: ${{ needs.check-version.outputs.latest_version }}
+        run: |
+          set -e
+          PKG_DIR="amneziawg-go_${VERSION}_linux-${{ matrix.arch_name }}"
+          mkdir -p "$PKG_DIR"
+          cp amneziawg-go "$PKG_DIR/amneziawg-go"
+          cp amneziawg-go-src/LICENSE "$PKG_DIR/LICENSE"
+          chmod 755 "$PKG_DIR/amneziawg-go"
+          tar -czf "${PKG_DIR}.tar.gz" "$PKG_DIR"
+          sha256sum "${PKG_DIR}.tar.gz" > "${PKG_DIR}.tar.gz.sha256"
+          ls -lh "${PKG_DIR}.tar.gz" "amneziawg-go"
+
+      - name: 上传编译产物
+        uses: actions/upload-artifact@v6
+        with:
+          name: amneziawg-go-${{ matrix.arch_name }}
+          path: |
+            amneziawg-go_*.tar.gz
+            amneziawg-go_*.tar.gz.sha256
+          retention-days: 7
+
+  release:
+    name: 发布 Release
+    needs: [check-version, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 拉取仓库代码
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 下载全部编译产物
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+
+      - name: 整理发布文件
+        run: |
+          set -e
+          mkdir -p release
+          find artifacts -type f -name "*.tar.gz" -exec cp {} release/ \;
+          (cd release && sha256sum *.tar.gz > SHA256SUMS)
+          ls -al release
+
+      - name: 创建并推送新标签
+        env:
+          VERSION: ${{ needs.check-version.outputs.latest_version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
+            echo "标签 v${VERSION} 已存在，跳过创建"
+          else
+            git tag -a "v${VERSION}" -m "amneziawg-go v${VERSION} 自动编译发布"
+            git push origin "v${VERSION}"
+          fi
+
+      - name: 生成 Release Notes
+        run: |
+          {
+            echo "## amneziawg-go v${{ needs.check-version.outputs.latest_version }} 全架构自动编译"
+            echo ""
+            echo "- 上游源码: https://github.com/amnezia-vpn/amneziawg-go"
+            echo "- 本次更新时间(UTC): $(date -u +'%Y-%m-%d %H:%M:%S')"
+            echo ""
+            echo "包含以下架构的 amneziawg-go 静态二进制文件 (linux)："
+            echo ""
+            for f in release/amneziawg-go_*.tar.gz; do
+              echo "- $(basename "$f")"
+            done
+            echo ""
+            echo "每个压缩包包含 amneziawg-go 和 LICENSE，安装到 /usr/bin/amneziawg-go 并赋予 0755 权限即可。"
+            echo ""
+          } > release_notes.md
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ needs.check-version.outputs.latest_version }}
+          name: amneziawg-go v${{ needs.check-version.outputs.latest_version }}
+          body_path: release_notes.md
+          files: |
+            release/amneziawg-go_*.tar.gz
+            release/SHA256SUMS
+          make_latest: true
