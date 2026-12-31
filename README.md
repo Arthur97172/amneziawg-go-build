@@ -20,7 +20,7 @@
 
 👉 https://github.com/Arthur97172/luci-app-amneziawg
 
-LuCI 插件的服务端模式需要 `/usr/bin/amneziawg-go` 运行时。解压对应架构的压缩包，将 `amneziawg-go` 安装到 `/usr/bin/amneziawg-go` 并赋予 `0755` 权限后即可在「概况」中启动服务。
+LuCI 插件的服务端模式需要 `/usr/bin/amneziawg-go` 运行时。解压对应架构的压缩包，将 `amneziawg-go` 安装到 `/usr/bin/amneziawg-go` 并赋予 `0755` 权限后即可在「基本信息」中启动服务。
 
 ### 功能特点
 
@@ -60,6 +60,7 @@ amneziawg-go_<版本>_linux-<架构>/
 
 - LuCI 插件：https://github.com/Arthur97172/luci-app-amneziawg
 - 上游源码：https://github.com/amnezia-vpn/amneziawg-go
+- OpenWrt 打包：https://github.com/amnezia-vpn/amneziawg-openwrt
 - amneziawg-tools 编译仓库：https://github.com/Arthur97172/amneziawg-tools-build
 
 ## 许可证

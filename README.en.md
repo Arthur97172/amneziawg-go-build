@@ -18,7 +18,7 @@ Designed to work together with:
 
 👉 https://github.com/Arthur97172/luci-app-amneziawg
 
-Server mode in the LuCI app requires the `/usr/bin/amneziawg-go` runtime. Extract the archive for your architecture, install `amneziawg-go` to `/usr/bin/amneziawg-go` with `0755` permissions, then start the service from **Overview**.
+Server mode in the LuCI app requires the `/usr/bin/amneziawg-go` runtime. Extract the archive for your architecture, install `amneziawg-go` to `/usr/bin/amneziawg-go` with `0755` permissions, then start the service from **Basic info**.
 
 ### Features
 
@@ -58,6 +58,7 @@ Open **Build amneziawg-go Core → Run workflow** on GitHub Actions, tick `force
 
 - LuCI App: https://github.com/Arthur97172/luci-app-amneziawg
 - Upstream source: https://github.com/amnezia-vpn/amneziawg-go
+- OpenWrt packaging: https://github.com/amnezia-vpn/amneziawg-openwrt
 - amneziawg-tools builder: https://github.com/Arthur97172/amneziawg-tools-build
 
 ## License
